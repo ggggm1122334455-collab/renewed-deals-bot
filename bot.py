@@ -1,0 +1,161 @@
+"""Amazon Egypt renewed / resale deals -> Telegram channel bot.
+Discovery: amazon.eg Resale store page and any extra pages in DISCOVERY_URLS (comma separated).
+Every post is verified against the live amazon.eg product page for the ASIN: title, price, was-price
+and condition come from that page. Only items whose page shows a condition (Renewed / Refurbished in the
+title, or a "Used - <grade>" offer next to the price) and at least MIN_DISCOUNT_PCT off are posted.
+Env: BOT_TOKEN, CHANNEL (@name or -100id; empty = refuse to post), MIN_DISCOUNT_PCT (default 10),
+     MAX_PER_RUN (default 1), AFFILIATE_TAG (optional), DISCOVERY_URLS, DRY_RUN=1 (print only, no Telegram)
+"""
+import os, re, json, time, html, sqlite3, gzip, random, urllib.request, urllib.parse
+
+TOKEN = os.environ.get("BOT_TOKEN", "")
+CHANNEL = os.environ.get("CHANNEL", "").strip()
+TAG = os.environ.get("AFFILIATE_TAG", "")
+MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "1"))
+MIN_PCT = int(os.environ.get("MIN_DISCOUNT_PCT", "10"))
+DRY = os.environ.get("DRY_RUN") == "1"
+DB = os.environ.get("DB_PATH", "seen.db")
+# Hard guard: this repo must never post to the old deals channel.
+FORBIDDEN = {"@amzon_125"}
+RESALE = "https://www.amazon.eg/-/en/b?ie=UTF8&node=27972173031"
+DISCOVERY = [u.strip() for u in os.environ.get(
+    "DISCOVERY_URLS", RESALE + "," + ",".join("https://www.amazon.eg/-/en/s?k=" + q for q in ["renewed", "renewed+laptop", "refurbished+laptop", "renewed+phone", "renewed+tablet", "renewed+monitor"])).split(",") if u.strip()]
+AMZ_UA = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Accept-Encoding": "gzip",
+}
+db = sqlite3.connect(DB)
+db.execute("create table if not exists seen(k text primary key, ts real)")
+
+def get(url, headers=None):
+    r = urllib.request.urlopen(urllib.request.Request(url, headers=headers or AMZ_UA), timeout=25)
+    data = r.read()
+    return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+
+def asin_of(link):
+    m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", link or "")
+    return m.group(1) if m else None
+
+def link_for(asin):
+    return f"https://www.amazon.eg/dp/{asin}" + (f"?tag={urllib.parse.quote(TAG)}" if TAG else "")
+
+def discover():
+    seen, out = set(), []
+    for u in DISCOVERY:
+        try:
+            page = get(u).decode("utf8", "replace")
+        except Exception as e:
+            print("discovery error", u, e); continue
+        found = re.findall(r"/dp/([A-Z0-9]{10})", page)
+        print(f"discovery {u[:70]}: {len(set(found))} asins")
+        for a in found:
+            if a not in seen:
+                seen.add(a); out.append(a)
+    random.shuffle(out)
+    return out
+
+def num(s):
+    return re.sub(r",", "", s)
+
+def product(asin):
+    page = get(f"https://www.amazon.eg/dp/{asin}?language=en_AE").decode("utf8", "replace")
+    tm = re.search(r'id="productTitle"[^>]*>(.*?)</span>', page, re.S)
+    title = html.unescape(re.sub(r"\s+", " ", tm.group(1))).strip() if tm else ""
+    pm = re.search(r'priceToPay.{0,900}?a-price-whole">([\d,]+)<.{0,120}?a-price-fraction">(\d+)<', page, re.S)
+    now = float(num(pm.group(1)) + "." + pm.group(2)) if pm else None
+    was = None
+    wm = re.search(r'apex-basisprice-offscreen-label"[^>]*>([^<]+)<', page) or \
+         re.search(r'a-text-price apex-basisprice-value.{0,300}?a-offscreen">(.{0,120}?)</span>', page, re.S)
+    if wm:
+        nums = re.findall(r"[\d,]+(?:\.\d+)?", re.sub(r"<[^>]+>", "", html.unescape(wm.group(1))))
+        if nums:
+            was = float(num(nums[0]))
+    cond = None
+    if re.search(r"\((Renewed|Refurbished)\)|\b(Renewed|Refurbished)\b", title, re.I):
+        cond = "Renewed"
+    else:
+        i = page.find("priceToPay")
+        ctx = page[max(0, i - 4000): i + 1500] if i >= 0 else ""
+        um = re.search(r"Used\s*-\s*(Like New|Very Good|Good|Acceptable)", ctx)
+        if um:
+            cond = "Resale: " + um.group(1)
+    im = re.search(r'"hiRes":"(https://m\.media-amazon\.com[^"]+)"', page) or \
+         re.search(r'"large":"(https://m\.media-amazon\.com[^"]+)"', page)
+    img = im.group(1).replace("\\u0026", "&") if im else None
+    if not title or now is None:
+        return None
+    pct = round((1 - now / was) * 100) if (was and was > now) else 0
+    return {"title": title, "now": now, "was": was, "pct": pct, "cond": cond, "img": img}
+
+def valid_image(url):
+    try:
+        data = get(url, AMZ_UA)
+    except Exception as e:
+        print("image fetch failed:", url[:100], e); return False
+    return len(data) > 2000 and (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n"
+                                 or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
+
+def egp(x):
+    return f"{x:,.2f}".rstrip("0").rstrip(".") if x % 1 else f"{x:,.0f}"
+
+def caption(asin, d):
+    lines = [f"♻️ <b>{html.escape(d['title'][:200])}</b>",
+             f"🔎 الحالة: <b>{html.escape(d['cond'])}</b>",
+             f"💰 الآن: <b>{egp(d['now'])} جنيه</b>  |  قبل: <s>{egp(d['was'])} جنيه</s>",
+             f"🏷 خصم {d['pct']}%",
+             f"🛒 <a href=\"{html.escape(link_for(asin))}\">اشتري من أمازون مصر</a>",
+             "<i>تأكد من حالة المنتج والضمان في صفحة المنتج قبل الشراء. الكميات محدودة.</i>"]
+    if TAG:
+        lines.append("<i>الرابط يحتوي على رابط أفلييت.</i>")
+    return "\n".join(lines)
+
+def tg(method, **p):
+    r = urllib.request.urlopen(f"https://api.telegram.org/bot{TOKEN}/{method}",
+                               urllib.parse.urlencode(p).encode(), timeout=25)
+    return json.load(r)
+
+def post(asin, d):
+    cap = caption(asin, d)
+    if DRY:
+        print("DRY would post:\n" + cap + "\n---"); return
+    try:
+        if d.get("img"):
+            tg("sendPhoto", chat_id=CHANNEL, photo=d["img"], caption=cap, parse_mode="HTML"); return
+    except Exception as e:
+        print("photo failed, text fallback:", e)
+    tg("sendMessage", chat_id=CHANNEL, text=cap, parse_mode="HTML")
+
+def run_once():
+    n = 0
+    for asin in discover():
+        if n >= MAX_PER_RUN: return
+        if db.execute("select 1 from seen where k=?", (asin,)).fetchone():
+            continue
+        try:
+            d = product(asin)
+        except Exception as e:
+            print("skip (page unreadable):", asin, e); continue
+        time.sleep(2)
+        if d is None:
+            print("skip (no title/price):", asin); continue
+        if not d["cond"]:
+            print("skip (no renewed/used condition shown):", asin, d["title"][:60]); continue
+        if d["pct"] < MIN_PCT:
+            print(f"skip ({d['pct']}% < {MIN_PCT}%):", asin, d["cond"]); continue
+        img = None
+        if d.get("img") and valid_image(d["img"]):
+            img = d["img"]
+        d["img"] = img
+        post(asin, d)
+        if not DRY:
+            db.execute("insert into seen values(?,?)", (asin, time.time())); db.commit()
+        n += 1
+    print("posted/printed:", n)
+
+if __name__ == "__main__":
+    assert DRY or CHANNEL, "CHANNEL not set yet: refusing to post"
+    assert CHANNEL.lower() not in FORBIDDEN, "refusing: old channel"
+    assert DRY or TOKEN, "BOT_TOKEN missing"
+    run_once()
