@@ -34,6 +34,16 @@ def get(url, headers=None):
     data = r.read()
     return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
 
+def get_retry(url, tries=4):
+    for i in range(tries):
+        try:
+            return get(url)
+        except Exception as e:
+            print(f"  attempt {i+1}/{tries} failed: {e}")
+            if i < tries - 1:
+                time.sleep(15 * (i + 1) + random.randint(0, 10))
+    return None
+
 def asin_of(link):
     m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", link or "")
     return m.group(1) if m else None
@@ -42,18 +52,22 @@ def link_for(asin):
     return f"https://www.amazon.eg/dp/{asin}" + (f"?tag={urllib.parse.quote(TAG)}" if TAG else "")
 
 RESALE_SEARCH = "https://www.amazon.eg/-/en/s?i=warehouse-deals&srs=27972173031&s=popularity-rank&fs=true"
-RESALE_PAGES = int(os.environ.get("RESALE_PAGES", "3"))
+RESALE_PAGES = int(os.environ.get("RESALE_PAGES", "2"))
+MAX_FETCH = int(os.environ.get("MAX_FETCH", "8"))
+ok_pages = 0
 
 def discover():
     """Returns [(asin, product_url)]. Resale listing pages give per-item links; opening the item through
     that link is what shows the used (Resale) offer on the product page."""
+    global ok_pages
     seen, out = set(), []
     urls = [RESALE_SEARCH + (f"&page={n}" if n > 1 else "") for n in range(1, RESALE_PAGES + 1)] + DISCOVERY
     for u in urls:
-        try:
-            page = get(u).decode("utf8", "replace")
-        except Exception as e:
-            print("discovery error", u[:90], e); continue
+        raw = get_retry(u)
+        if raw is None:
+            print("discovery error", u[:90]); continue
+        page = raw.decode("utf8", "replace")
+        ok_pages += 1
         n = 0
         for href in re.findall(r'href="(/[^"]*/dp/[A-Z0-9]{10}[^"]*)"', page):
             href = html.unescape(href)
@@ -64,6 +78,7 @@ def discover():
         print(f"discovery {u[:80]}: {n} asins")
         time.sleep(2)
     random.shuffle(out)
+    out.sort(key=lambda x: 0 if "srs=" in x[1] else 1)  # Resale listing items first
     return out
 
 def num(s):
@@ -144,15 +159,20 @@ def post(asin, d):
 
 def run_once():
     n = 0
-    for asin, url in discover():
-        if n >= MAX_PER_RUN: return
+    fetched = 0
+    items = discover()
+    if not ok_pages:
+        print("ERROR: every discovery page failed (blocked?)"); raise SystemExit(2)
+    for asin, url in items:
+        if n >= MAX_PER_RUN or fetched >= MAX_FETCH: break
         if db.execute("select 1 from seen where k=?", (asin,)).fetchone():
             continue
+        fetched += 1
         try:
             d = product(asin, url)
         except Exception as e:
             print("skip (page unreadable):", asin, e); continue
-        time.sleep(2)
+        time.sleep(4)
         if d is None:
             print("skip (no title/price):", asin); continue
         if not d["cond"]:
@@ -167,7 +187,7 @@ def run_once():
         if not DRY:
             db.execute("insert into seen values(?,?)", (asin, time.time())); db.commit()
         n += 1
-    print("posted/printed:", n)
+    print(f"fetched {fetched} product pages, posted/printed: {n}")
 
 if __name__ == "__main__":
     assert DRY or CHANNEL, "CHANNEL not set yet: refusing to post"
