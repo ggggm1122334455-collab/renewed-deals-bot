@@ -7,13 +7,19 @@ on:
       dry_run:
         description: "1 = print only, post nothing"
         default: "1"
+      asin:
+        description: "Optional: post only this ASIN (re-read live first)"
+        default: ""
+      url:
+        description: "Optional: product URL taken from the Resale listing"
+        default: ""
 permissions:
   contents: write
 concurrency: post-renewed-deal
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - name: Post one renewed/used deal
@@ -24,6 +30,8 @@ jobs:
           MAX_PER_RUN: "1"
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || '0' }}
           DB_PATH: renewed-seen.db
+          POST_ASIN: ${{ github.event_name == 'workflow_dispatch' && inputs.asin || '' }}
+          POST_URL: ${{ github.event_name == 'workflow_dispatch' && inputs.url || '' }}
         run: |
           if [ "$DRY_RUN" != "1" ] && [ -z "$CHANNEL" ]; then echo "CHANNEL variable not set, not posting"; exit 0; fi
           python bot.py
