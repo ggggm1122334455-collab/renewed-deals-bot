@@ -106,9 +106,13 @@ def product(asin, url=None):
     elif um and gm and "Amazon Resale" in text:
         used = float(num(um.group(1)))
         cond = "Resale (" + gm.group(1) + ")"
-        ref = now  # compare with the current new price on the same page
-        if now is not None and ref and ref > used:
-            now, was = used, ref
+        # The Resale-linked page features the used offer; the new price comes from the plain product page.
+        time.sleep(3)
+        plain = get(f"https://www.amazon.eg/dp/{asin}?language=en_AE").decode("utf8", "replace")
+        pp = re.search(r'priceToPay.{0,900}?a-price-whole">([\d,]+)<.{0,120}?a-price-fraction">(\d+)<', plain, re.S)
+        new = float(num(pp.group(1)) + "." + pp.group(2)) if pp else None
+        if new and new > used and "Condition: Used" not in re.sub(r"<[^>]+>", " ", plain):
+            now, was = used, new
         else:
             return {"title": title, "now": used, "was": None, "pct": 0, "cond": cond, "img": None}
     im = re.search(r'"hiRes":"(https://m\.media-amazon\.com[^"]+)"', page) or \
@@ -160,6 +164,29 @@ def post(asin, d):
 def run_once():
     n = 0
     fetched = 0
+    target = os.environ.get("POST_ASIN", "").strip()
+    if target:
+        # Manual mode: re-read one item live (several tries) and post it only if it qualifies.
+        url = os.environ.get("POST_URL", "").strip() or f"https://www.amazon.eg/dp/{target}?language=en_AE"
+        d = None
+        for i in range(6):
+            try:
+                d = product(target, url)
+            except Exception as e:
+                print(f"attempt {i+1}/6 failed: {e}"); d = None
+            if d and d.get("was"): break
+            if d: print(f"attempt {i+1}/6: price not fully readable"); d = None
+            time.sleep(30 + 15 * i)
+        if not d:
+            print("ERROR: could not read the item live, not posting"); raise SystemExit(3)
+        print({k: v for k, v in d.items() if k != "img"})
+        if not d["cond"] or d["pct"] < MIN_PCT:
+            print("not posting: does not qualify"); return
+        if d.get("img") and not valid_image(d["img"]): d["img"] = None
+        post(target, d)
+        if not DRY:
+            db.execute("insert or ignore into seen values(?,?)", (target, time.time())); db.commit()
+        print("manual post done"); return
     items = discover()
     if not ok_pages:
         print("ERROR: every discovery page failed (blocked?)"); raise SystemExit(2)
