@@ -4,7 +4,7 @@ Every post is verified against the live amazon.eg product page for the ASIN: tit
 and condition come from that page. Only items whose page shows a condition (Renewed / Refurbished in the
 title, or a "Used - <grade>" offer next to the price) and at least MIN_DISCOUNT_PCT off are posted.
 Env: BOT_TOKEN, CHANNEL (@name or -100id; empty = refuse to post), MIN_DISCOUNT_PCT (default 10),
-     MAX_PER_RUN (default 1), AFFILIATE_TAG (optional), DISCOVERY_URLS, DRY_RUN=1 (print only, no Telegram)
+     MAX_PER_RUN (default 1), RESALE_PAGES (default 3), AFFILIATE_TAG (optional), DISCOVERY_URLS, DRY_RUN=1 (print only, no Telegram)
 """
 import os, re, json, time, html, sqlite3, gzip, random, urllib.request, urllib.parse
 
@@ -19,7 +19,7 @@ DB = os.environ.get("DB_PATH", "seen.db")
 FORBIDDEN = {"@amzon_125"}
 RESALE = "https://www.amazon.eg/-/en/b?ie=UTF8&node=27972173031"
 DISCOVERY = [u.strip() for u in os.environ.get(
-    "DISCOVERY_URLS", RESALE + "," + ",".join("https://www.amazon.eg/-/en/s?k=" + q for q in ["renewed", "renewed+laptop", "refurbished+laptop", "renewed+phone", "renewed+tablet", "renewed+monitor"])).split(",") if u.strip()]
+    "DISCOVERY_URLS", ",".join("https://www.amazon.eg/-/en/s?k=" + q for q in ["renewed", "renewed+laptop", "refurbished+laptop"])).split(",") if u.strip()]
 AMZ_UA = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml",
@@ -41,26 +41,36 @@ def asin_of(link):
 def link_for(asin):
     return f"https://www.amazon.eg/dp/{asin}" + (f"?tag={urllib.parse.quote(TAG)}" if TAG else "")
 
+RESALE_SEARCH = "https://www.amazon.eg/-/en/s?i=warehouse-deals&srs=27972173031&s=popularity-rank&fs=true"
+RESALE_PAGES = int(os.environ.get("RESALE_PAGES", "3"))
+
 def discover():
+    """Returns [(asin, product_url)]. Resale listing pages give per-item links; opening the item through
+    that link is what shows the used (Resale) offer on the product page."""
     seen, out = set(), []
-    for u in DISCOVERY:
+    urls = [RESALE_SEARCH + (f"&page={n}" if n > 1 else "") for n in range(1, RESALE_PAGES + 1)] + DISCOVERY
+    for u in urls:
         try:
             page = get(u).decode("utf8", "replace")
         except Exception as e:
-            print("discovery error", u, e); continue
-        found = re.findall(r"/dp/([A-Z0-9]{10})", page)
-        print(f"discovery {u[:70]}: {len(set(found))} asins")
-        for a in found:
-            if a not in seen:
-                seen.add(a); out.append(a)
+            print("discovery error", u[:90], e); continue
+        n = 0
+        for href in re.findall(r'href="(/[^"]*/dp/[A-Z0-9]{10}[^"]*)"', page):
+            href = html.unescape(href)
+            a = asin_of(href)
+            if a and a not in seen:
+                seen.add(a); n += 1
+                out.append((a, "https://www.amazon.eg" + href if "warehouse-deals" in href or "srs=" in href else f"https://www.amazon.eg/dp/{a}?language=en_AE"))
+        print(f"discovery {u[:80]}: {n} asins")
+        time.sleep(2)
     random.shuffle(out)
     return out
 
 def num(s):
     return re.sub(r",", "", s)
 
-def product(asin):
-    page = get(f"https://www.amazon.eg/dp/{asin}?language=en_AE").decode("utf8", "replace")
+def product(asin, url=None):
+    page = get(url or f"https://www.amazon.eg/dp/{asin}?language=en_AE").decode("utf8", "replace")
     tm = re.search(r'id="productTitle"[^>]*>(.*?)</span>', page, re.S)
     title = html.unescape(re.sub(r"\s+", " ", tm.group(1))).strip() if tm else ""
     pm = re.search(r'priceToPay.{0,900}?a-price-whole">([\d,]+)<.{0,120}?a-price-fraction">(\d+)<', page, re.S)
@@ -73,14 +83,19 @@ def product(asin):
         if nums:
             was = float(num(nums[0]))
     cond = None
+    text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page)))
+    um = re.search(r"Used\s*:\s*EGP\s*([\d,]+(?:\.\d+)?)", text)
+    gm = re.search(r"Condition:\s*Used:\s*(Like New|Very Good|Good|Acceptable)", text)
     if re.search(r"\((Renewed|Refurbished)\)|\b(Renewed|Refurbished)\b", title, re.I):
         cond = "Renewed"
-    else:
-        i = page.find("priceToPay")
-        ctx = page[max(0, i - 4000): i + 1500] if i >= 0 else ""
-        um = re.search(r"Used\s*-\s*(Like New|Very Good|Good|Acceptable)", ctx)
-        if um:
-            cond = "Resale: " + um.group(1)
+    elif um and gm and "Amazon Resale" in text:
+        used = float(num(um.group(1)))
+        cond = "Resale (" + gm.group(1) + ")"
+        ref = now  # compare with the current new price on the same page
+        if now is not None and ref and ref > used:
+            now, was = used, ref
+        else:
+            return {"title": title, "now": used, "was": None, "pct": 0, "cond": cond, "img": None}
     im = re.search(r'"hiRes":"(https://m\.media-amazon\.com[^"]+)"', page) or \
          re.search(r'"large":"(https://m\.media-amazon\.com[^"]+)"', page)
     img = im.group(1).replace("\\u0026", "&") if im else None
@@ -103,7 +118,7 @@ def egp(x):
 def caption(asin, d):
     lines = [f"♻️ <b>{html.escape(d['title'][:200])}</b>",
              f"🔎 الحالة: <b>{html.escape(d['cond'])}</b>",
-             f"💰 الآن: <b>{egp(d['now'])} جنيه</b>  |  قبل: <s>{egp(d['was'])} جنيه</s>",
+             f"💰 الآن: <b>{egp(d['now'])} جنيه</b>  |  {'سعر الجديد' if d['cond'].startswith('Resale') else 'قبل'}: <s>{egp(d['was'])} جنيه</s>",
              f"🏷 خصم {d['pct']}%",
              f"🛒 <a href=\"{html.escape(link_for(asin))}\">اشتري من أمازون مصر</a>",
              "<i>تأكد من حالة المنتج والضمان في صفحة المنتج قبل الشراء. الكميات محدودة.</i>"]
@@ -129,12 +144,12 @@ def post(asin, d):
 
 def run_once():
     n = 0
-    for asin in discover():
+    for asin, url in discover():
         if n >= MAX_PER_RUN: return
         if db.execute("select 1 from seen where k=?", (asin,)).fetchone():
             continue
         try:
-            d = product(asin)
+            d = product(asin, url)
         except Exception as e:
             print("skip (page unreadable):", asin, e); continue
         time.sleep(2)
