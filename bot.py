@@ -202,7 +202,7 @@ def parse_offers(p):
         out["seller"]= "Amazon Resale" if "Amazon Resale" in t else (s.group(1) if s else None)
     return out
 
-MAX_FETCH_Q = int(os.environ.get("MAX_FETCH", "3"))
+MAX_FETCH_Q = int(os.environ.get("MAX_FETCH", "8"))
 QUEUE_CAP = 600
 
 db.execute("create table if not exists queue(asin text primary key, added real, checked real)")
@@ -275,18 +275,22 @@ def run_once():
     random.shuffle(cand)
     if not cand:
         print("ERROR: queue is empty"); raise SystemExit(2)
-    fetched = readable = n = 0
+    fetched = readable = n = bad_streak = 0
     for asin in cand:
         if n >= MAX_PER_RUN or fetched >= MAX_FETCH_Q: break
         fetched += 1
         try:
             d = product_aod(asin)
         except Exception as e:
-            print("skip (page unreadable):", asin, e); time.sleep(6); continue
+            print("skip (page unreadable):", asin, e); bad_streak += 1
+            if bad_streak >= 2: print("two unreadable pages in a row, stopping this run (blocked)"); break
+            time.sleep(6); continue
         db.execute("update queue set checked=? where asin=?", (time.time(), asin)); db.commit()
         if d is None:
-            print("skip (page not readable / blocked):", asin); time.sleep(6); continue
-        readable += 1
+            print("skip (page not readable / blocked):", asin); bad_streak += 1
+            if bad_streak >= 2: print("two unreadable pages in a row, stopping this run (blocked)"); break
+            time.sleep(6); continue
+        readable += 1; bad_streak = 0
         added = q_add(d.get("related") or [])
         print(f"{asin}: used={d['now']} new={d['was']} pct={d['pct']} cond={d['cond']} related_added={added}")
         time.sleep(6)
