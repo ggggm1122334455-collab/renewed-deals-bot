@@ -19,7 +19,7 @@ DB = os.environ.get("DB_PATH", "seen.db")
 FORBIDDEN = {"@amzon_125"}
 RESALE = "https://www.amazon.eg/-/en/b?ie=UTF8&node=27972173031"
 DISCOVERY = [u.strip() for u in os.environ.get(
-    "DISCOVERY_URLS", ",".join("https://www.amazon.eg/-/en/s?k=" + q for q in ["renewed", "renewed+laptop", "refurbished+laptop"])).split(",") if u.strip()]
+    "DISCOVERY_URLS", ",".join("https://www.amazon.eg/-/en/s?k=" + q for q in ["renewed"])).split(",") if u.strip()]
 AMZ_UA = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml",
@@ -34,7 +34,7 @@ def get(url, headers=None):
     data = r.read()
     return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
 
-def get_retry(url, tries=4):
+def get_retry(url, tries=3):
     for i in range(tries):
         try:
             return get(url)
@@ -52,8 +52,8 @@ def link_for(asin):
     return f"https://www.amazon.eg/dp/{asin}" + (f"?tag={urllib.parse.quote(TAG)}" if TAG else "")
 
 RESALE_SEARCH = "https://www.amazon.eg/-/en/s?i=warehouse-deals&srs=27972173031&s=popularity-rank&fs=true"
-RESALE_PAGES = int(os.environ.get("RESALE_PAGES", "2"))
-MAX_FETCH = int(os.environ.get("MAX_FETCH", "8"))
+RESALE_PAGES = int(os.environ.get("RESALE_PAGES", "1"))
+MAX_FETCH = int(os.environ.get("MAX_FETCH", "4"))
 ok_pages = 0
 
 def discover():
