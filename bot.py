@@ -53,7 +53,7 @@ def asin_of(link):
     return m.group(1) if m else None
 
 def link_for(asin):
-    return f"https://www.amazon.eg/dp/{asin}" + (f"?tag={urllib.parse.quote(TAG)}" if TAG else "")
+    return f"https://www.amazon.eg/dp/{asin}?aod=1&language=en_AE" + (f"&tag={urllib.parse.quote(TAG)}" if TAG else "")
 
 RESALE_SEARCH = "https://www.amazon.eg/-/en/s?i=warehouse-deals&srs=27972173031&s=popularity-rank&fs=true"
 RESALE_PAGES = int(os.environ.get("RESALE_PAGES", "1"))
