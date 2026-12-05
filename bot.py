@@ -28,6 +28,7 @@ AMZ_UA = {
 }
 db = sqlite3.connect(DB)
 db.execute("create table if not exists seen(k text primary key, ts real)")
+db.execute("create table if not exists pool(asin text primary key, url text, ts real)")
 
 def get(url, headers=None):
     r = urllib.request.urlopen(urllib.request.Request(url, headers=headers or AMZ_UA), timeout=25)
@@ -213,8 +214,21 @@ def run_once():
             mark_seen(dedupe_keys(target, d))
         print("manual post done"); return
     items = discover()
-    if not ok_pages:
-        print("ERROR: every discovery page failed (blocked?)"); raise SystemExit(2)
+    if ok_pages:
+        now_t = time.time()
+        db.execute("delete from pool where ts < ?", (now_t - 3 * 86400,))
+        for a, u in items:
+            if not db.execute("select 1 from seen where k=?", (a,)).fetchone():
+                db.execute("insert or replace into pool values(?,?,?)", (a, u, now_t))
+        db.commit()
+        print(f"pool refreshed: {db.execute('select count(*) from pool').fetchone()[0]} cached asins")
+    else:
+        rows = db.execute("select asin, url from pool order by ts desc").fetchall()
+        items = [(a, u) for a, u in rows]
+        random.shuffle(items)
+        if not items:
+            print("ERROR: every discovery page failed (blocked?) and no cached pool"); raise SystemExit(2)
+        print(f"discovery blocked: working from cached pool of {len(items)} asins")
     for asin, url in items:
         if n >= MAX_PER_RUN or fetched >= MAX_FETCH: break
         if db.execute("select 1 from seen where k=?", (asin,)).fetchone():
@@ -228,13 +242,15 @@ def run_once():
         if d is None:
             print("skip (no title/price):", asin); continue
         if not d["cond"]:
-            print("skip (no renewed/used condition shown):", asin, d["title"][:60]); continue
+            print("skip (no renewed/used condition shown):", asin, d["title"][:60])
+            db.execute("delete from pool where asin=?", (asin,)); db.commit(); continue
         if d["pct"] < MIN_PCT:
-            print(f"skip ({d['pct']}% < {MIN_PCT}%):", asin, d["cond"]); continue
+            print(f"skip ({d['pct']}% < {MIN_PCT}%):", asin, d["cond"])
+            db.execute("delete from pool where asin=?", (asin,)); db.commit(); continue
         keys = dedupe_keys(asin, d)
         if already_seen(keys[1:]):
             print("skip (same product already posted):", asin, d["title"][:60])
-            if not DRY: mark_seen(keys)
+            if not DRY: mark_seen(keys); db.execute("delete from pool where asin=?", (asin,)); db.commit()
             continue
         img = None
         if d.get("img") and valid_image(d["img"]):
@@ -243,6 +259,8 @@ def run_once():
         post(asin, d)
         if not DRY:
             mark_seen(keys)
+            db.execute("delete from pool where asin=?", (asin,)); db.commit()
+            open(".posted", "w").write(asin)
         n += 1
     print(f"fetched {fetched} product pages, posted/printed: {n}")
 
