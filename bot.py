@@ -29,6 +29,9 @@ AMZ_UA = {
 db = sqlite3.connect(DB)
 db.execute("create table if not exists seen(k text primary key, ts real)")
 db.execute("create table if not exists pool(asin text primary key, url text, ts real)")
+for _a in ("B0CPC8TF59",):  # posted by hand (message 5)
+    db.execute("insert or ignore into seen values(?, ?)", (_a, time.time()))
+db.commit()
 
 def get(url, headers=None):
     r = urllib.request.urlopen(urllib.request.Request(url, headers=headers or AMZ_UA), timeout=25)
