@@ -26,7 +26,7 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL: ${{ vars.CHANNEL }}
-          MIN_DISCOUNT_PCT: "10"
+          MIN_DISCOUNT_PCT: "20"
           MAX_PER_RUN: "1"
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || '0' }}
           DB_PATH: renewed-seen.db
