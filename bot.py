@@ -29,7 +29,7 @@ AMZ_UA = {
 db = sqlite3.connect(DB)
 db.execute("create table if not exists seen(k text primary key, ts real)")
 db.execute("create table if not exists pool(asin text primary key, url text, ts real)")
-for _a in ("B0CPC8TF59",):  # posted by hand (message 5)
+for _a in ("B0CPC8TF59", "B0FJMPW41S"):  # posted by hand (message 5)
     db.execute("insert or ignore into seen values(?, ?)", (_a, time.time()))
 db.commit()
 
@@ -221,15 +221,26 @@ def q_add(asins):
     db.commit()
     return n
 
-def seed_queue():
-    if db.execute("select 1 from seen where k='seeded-v1'").fetchone(): return
+RESALE_SEED = 'B09JSQKGXK B0D5HMS5Q4 B0C2CYJWY2 B0B2NSKCBZ B091G4FNVK B0C1VWC8Q2 B0DW532R2X B0G591R88B B09HL36DP9 B08GC9551L B099QK9DRP B077MXDJM8 B0B6BW6Q68 B0B9BCWCJM B07QK93SLR B002NGV6NO B00EYW1U68 B0F3V4WP8Z B00AHXXJVW B0DF2X27V6 B0039BOQVQ B09JZHKLW9 B097DHHRHZ B0H1J4CJDV B0GK9H82DT B0CBBGNWQ9 B0BG292N8B B089D3SN3H B0HT4KDQMG B0HLFBRQFC B091BN81N3 B0H6K3WZMN B01M4KNL51 B09L8FNDTR B0GNSJBNQM B0G4S52T6X B0HD9W52YH B0GKHL814K B091D79TWR B0GYV4699M B0BBW6B483 B0CLPKWSHQ B0D4ZF63PK B0B1QB9FDQ B0B1X72CJW B0DJXVYPQ3 B0DN23C5SC B0BTZ9WBQW B0DGLBRWKL B0GPXHCRVQ B09FHRNSL2 B0CQR6ZNSX B091NY8MXK B0002DE70O B09GKS4NKW B0DJ8ZJB85 B0F4C2L474 B09T395HNV B0CXTGWT63 B0F5B7PLMF B0FMYNMCXH B0H6VHK3GP B0F3V6T8GH B0HKZM7L1B B0HKZJ1RYQ B0FM6J56CF B0CV7K71Z4 B0DBB1XGZT B0HT3YYYW9 B0DVQ8VSLT B0CVRZDCLY B0BQ3HHQDC B0DJ9LK5PZ B01KVAXKAU B07BMQ1PD3 B0G9TFMSDG B0BHSSVSTY B0F549C7WZ B09GJWCBJ8 B0CD42NLXQ B09KCPSBTL B0GTL7YKSL B0F7SCD618 B0CPC8TF59 B079CV3Z4W B0BGPLGQKQ B0BVTCDL72 B08LSLK5X6 B083SJ7ZQ4 B0859M1KX7 B0FTXVK6Z8 B0DKM6V35Z B073VRYVJC B09L8GJR2X B0CFJZK6PT B005U94N9A B0BQGM3B73 B0GZCJP7D2 B0C6FV1VPH B0F897LSMQ B0DHRYJZ5B B01LSO6IAC B0C71GKGB8 B084P31SYK B09P4XW8B3 B0DBJ6JB3G B08XRTVZ44 B0FDY1MMX6 B0FZWBQL82 B0F3CZJGSF'
+
+def refresh_from_listing():
+    """Pool = ASINs from the Resale warehouse listing only (they carry used offers). One listing page per run."""
+    n = random.randint(1, 5)
     try:
-        a = [x.strip() for x in open("queue-seed.txt") if re.fullmatch(r"B[0-9A-Z]{9}", x.strip())]
-    except OSError:
-        a = []
-    q_add(a)
-    db.execute("insert or ignore into seen values('seeded-v1', ?)", (time.time(),)); db.commit()
-    print(f"queue seeded with {len(a)} asins")
+        p = get(RESALE_SEARCH + (f"&page={n}" if n > 1 else "")).decode("utf8", "replace")
+    except Exception as e:
+        print("listing not reachable:", e); return
+    a = list(dict.fromkeys(re.findall(r"/dp/(B[0-9A-Z]{9})", p)))
+    print(f"listing page {n}: {len(a)} asins, added {q_add(a)}")
+    time.sleep(3)
+
+def seed_queue():
+    if not db.execute("select 1 from seen where k='seeded-v2'").fetchone():
+        db.execute("delete from queue"); db.commit()
+        q_add(RESALE_SEED.split())
+        db.execute("insert or ignore into seen values('seeded-v2', ?)", (time.time(),)); db.commit()
+        print("queue reset to resale-listing asins only")
+    refresh_from_listing()
 
 def product_aod(asin):
     """One product-page fetch with aod=1. Returns dict (title, now=used, was=new, pct, cond, img, related) or None if unreadable.
@@ -294,7 +305,7 @@ def run_once():
             if bad_streak >= 2: print("two unreadable pages in a row, stopping this run (blocked)"); break
             time.sleep(6); continue
         readable += 1; bad_streak = 0
-        added = q_add(d.get("related") or [])
+        added = 0
         print(f"{asin}: used={d['now']} new={d['was']} pct={d['pct']} cond={d['cond']} related_added={added}")
         time.sleep(6)
         if not d["cond"]:
