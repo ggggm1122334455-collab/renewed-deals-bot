@@ -2,8 +2,9 @@
 Discovery: amazon.eg Resale store page and any extra pages in DISCOVERY_URLS (comma separated).
 Every post is verified against the live amazon.eg product page for the ASIN: title, price, was-price
 and condition come from that page. Only items whose page shows a condition (Renewed / Refurbished in the
-title, or a "Used - <grade>" offer next to the price) and at least MIN_DISCOUNT_PCT off are posted.
-Env: BOT_TOKEN, CHANNEL (@name or -100id; empty = refuse to post), MIN_DISCOUNT_PCT (default 20),
+title, or a "Used - <grade>" offer next to the price) are posted, as long as the used price is below
+the page's own new price (never a list price).
+Env: BOT_TOKEN, CHANNEL (@name or -100id; empty = refuse to post),
      MAX_PER_RUN (default 1), RESALE_PAGES (default 3), AFFILIATE_TAG (optional), DISCOVERY_URLS, DRY_RUN=1 (print only, no Telegram)
 """
 import os, re, json, time, html, sqlite3, gzip, random, urllib.request, urllib.parse
@@ -12,7 +13,6 @@ TOKEN = os.environ.get("BOT_TOKEN", "")
 CHANNEL = os.environ.get("CHANNEL", "").strip()
 TAG = os.environ.get("AFFILIATE_TAG", "")
 MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "1"))
-MIN_PCT = int(os.environ.get("MIN_DISCOUNT_PCT", "20"))
 DRY = os.environ.get("DRY_RUN") == "1"
 DB = os.environ.get("DB_PATH", "seen.db")
 # Hard guard: this repo must never post to the old deals channel.
@@ -260,7 +260,7 @@ def run_once():
         if not d:
             print("ERROR: could not read the item live, not posting"); raise SystemExit(3)
         print({k: v for k, v in d.items() if k not in ("img", "related")})
-        if not d["cond"] or d["pct"] < MIN_PCT:
+        if not d["cond"]:
             print("not posting: does not qualify"); return
         if already_seen(dedupe_keys(target, d)):
             print("not posting: same product already posted"); return
@@ -296,8 +296,6 @@ def run_once():
         time.sleep(6)
         if not d["cond"]:
             continue
-        if d["pct"] < MIN_PCT:
-            print(f"skip ({d['pct']}% < {MIN_PCT}%):", asin); continue
         keys = dedupe_keys(asin, d)
         if already_seen(keys):
             print("skip (same product already posted):", asin); continue
