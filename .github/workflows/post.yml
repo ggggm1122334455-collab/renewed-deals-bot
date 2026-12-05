@@ -40,4 +40,5 @@ jobs:
           git config user.name "renewed-deals-bot"
           git config user.email "renewed-deals-bot@users.noreply.github.com"
           git add renewed-seen.db 2>/dev/null || true
-          git diff --cached --quiet || (git commit -m "update seen" && git push)
+          if [ -f .posted ]; then MSG="update seen"; else MSG="update pool"; fi
+          git diff --cached --quiet || (git commit -m "$MSG" && git push)
