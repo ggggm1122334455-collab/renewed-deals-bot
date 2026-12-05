@@ -164,10 +164,9 @@ def egp(x):
 def caption(asin, d):
     lines = [f"♻️ <b>{html.escape(d['title'][:200])}</b>",
              f"🔎 الحالة: <b>{html.escape(d['cond'])}</b>",
-             f"💰 الآن: <b>{egp(d['now'])} جنيه</b>  |  {'سعر الجديد' if d['cond'].startswith('Resale') else 'قبل'}: <s>{egp(d['was'])} جنيه</s>",
-             f"🏷 خصم {d['pct']}%",
-             f"🛒 <a href=\"{html.escape(link_for(asin))}\">اشتري من أمازون مصر</a>",
-             "<i>تأكد من حالة المنتج والضمان في صفحة المنتج قبل الشراء. الكميات محدودة.</i>"]
+             f"💰 السعر: <b>{egp(d['now'])} جنيه</b>",
+             "🏪 البائع: Amazon Resale",
+             f"🛒 <a href=\"{html.escape(link_for(asin))}\">اشتري من أمازون مصر</a>"]
     if TAG:
         lines.append("<i>الرابط يحتوي على رابط أفلييت.</i>")
     return "\n".join(lines)
