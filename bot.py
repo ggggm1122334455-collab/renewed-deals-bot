@@ -3,7 +3,7 @@ Discovery: amazon.eg Resale store page and any extra pages in DISCOVERY_URLS (co
 Every post is verified against the live amazon.eg product page for the ASIN: title, price, was-price
 and condition come from that page. Only items whose page shows a condition (Renewed / Refurbished in the
 title, or a "Used - <grade>" offer next to the price) and at least MIN_DISCOUNT_PCT off are posted.
-Env: BOT_TOKEN, CHANNEL (@name or -100id; empty = refuse to post), MIN_DISCOUNT_PCT (default 10),
+Env: BOT_TOKEN, CHANNEL (@name or -100id; empty = refuse to post), MIN_DISCOUNT_PCT (default 20),
      MAX_PER_RUN (default 1), RESALE_PAGES (default 3), AFFILIATE_TAG (optional), DISCOVERY_URLS, DRY_RUN=1 (print only, no Telegram)
 """
 import os, re, json, time, html, sqlite3, gzip, random, urllib.request, urllib.parse
@@ -12,7 +12,7 @@ TOKEN = os.environ.get("BOT_TOKEN", "")
 CHANNEL = os.environ.get("CHANNEL", "").strip()
 TAG = os.environ.get("AFFILIATE_TAG", "")
 MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "1"))
-MIN_PCT = int(os.environ.get("MIN_DISCOUNT_PCT", "10"))
+MIN_PCT = int(os.environ.get("MIN_DISCOUNT_PCT", "20"))
 DRY = os.environ.get("DRY_RUN") == "1"
 DB = os.environ.get("DB_PATH", "seen.db")
 # Hard guard: this repo must never post to the old deals channel.
@@ -84,8 +84,31 @@ def discover():
 def num(s):
     return re.sub(r",", "", s)
 
+LAST_PARENT = [None]
+
+def norm_title(t):
+    w = re.sub(r"[^a-z0-9\u0600-\u06ff ]+", " ", t.lower()).split()
+    return " ".join(w[:8])
+
+def dedupe_keys(asin, d):
+    ks = [asin]
+    if LAST_PARENT[0]: ks.append("p:" + LAST_PARENT[0])
+    if d and d.get("title"): ks.append("t:" + norm_title(d["title"]))
+    return ks
+
+def already_seen(keys):
+    return any(db.execute("select 1 from seen where k=?", (k,)).fetchone() for k in keys)
+
+def mark_seen(keys):
+    for k in keys:
+        db.execute("insert or ignore into seen values(?,?)", (k, time.time()))
+    db.commit()
+
 def product(asin, url=None):
+    LAST_PARENT[0] = None
     page = get(url or f"https://www.amazon.eg/dp/{asin}?language=en_AE").decode("utf8", "replace")
+    pam = re.search(r'"parentAsin"\s*:\s*"(B[0-9A-Z]{9})"', page)
+    LAST_PARENT[0] = pam.group(1) if pam else None
     tm = re.search(r'id="productTitle"[^>]*>(.*?)</span>', page, re.S)
     title = html.unescape(re.sub(r"\s+", " ", tm.group(1))).strip() if tm else ""
     pm = re.search(r'priceToPay.{0,900}?a-price-whole">([\d,]+)<.{0,120}?a-price-fraction">(\d+)<', page, re.S)
@@ -182,10 +205,12 @@ def run_once():
         print({k: v for k, v in d.items() if k != "img"})
         if not d["cond"] or d["pct"] < MIN_PCT:
             print("not posting: does not qualify"); return
+        if already_seen(dedupe_keys(target, d)):
+            print("not posting: same product already posted"); return
         if d.get("img") and not valid_image(d["img"]): d["img"] = None
         post(target, d)
         if not DRY:
-            db.execute("insert or ignore into seen values(?,?)", (target, time.time())); db.commit()
+            mark_seen(dedupe_keys(target, d))
         print("manual post done"); return
     items = discover()
     if not ok_pages:
@@ -206,13 +231,18 @@ def run_once():
             print("skip (no renewed/used condition shown):", asin, d["title"][:60]); continue
         if d["pct"] < MIN_PCT:
             print(f"skip ({d['pct']}% < {MIN_PCT}%):", asin, d["cond"]); continue
+        keys = dedupe_keys(asin, d)
+        if already_seen(keys[1:]):
+            print("skip (same product already posted):", asin, d["title"][:60])
+            if not DRY: mark_seen(keys)
+            continue
         img = None
         if d.get("img") and valid_image(d["img"]):
             img = d["img"]
         d["img"] = img
         post(asin, d)
         if not DRY:
-            db.execute("insert into seen values(?,?)", (asin, time.time())); db.commit()
+            mark_seen(keys)
         n += 1
     print(f"fetched {fetched} product pages, posted/printed: {n}")
 
