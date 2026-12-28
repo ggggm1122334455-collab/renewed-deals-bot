@@ -1,7 +1,7 @@
 name: post-renewed-deal
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "18 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
